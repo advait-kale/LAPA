@@ -1,5 +1,13 @@
+# uv run python main.py
+import sys
+
+from LAPA.graph.orchestrator import chat
+
+
 def main():
-    print("Hello from lapa-local-agent-personal-assistant!")
+    # Windows console isn't always UTF-8
+    sys.stdout.reconfigure(errors="replace")
+    chat()
 
 
 if __name__ == "__main__":

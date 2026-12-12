@@ -6,3 +6,5 @@ credentials.json
 token.json
 temp.ipynb
 context.md
+# LAPA conversation memory
+lapa_memory.sqlite*

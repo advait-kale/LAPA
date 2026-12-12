@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -16,19 +17,20 @@ SCOPES = [
 
 
 def _run_consent_flow() -> Credentials:
+    if not CREDENTIALS_PATH.exists():
+        raise FileNotFoundError(
+            f"No credentials.json at {CREDENTIALS_PATH}. "
+            "Download the OAuth client file from Google Cloud Console and put it there."
+        )
     flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES)
     return flow.run_local_server(port=0, prompt="consent")
 
 
 def get_credentials() -> Credentials:
-    """Return valid credentials covering every scope in SCOPES.
-
-    Re-prompts only when there is no token, the token is missing a scope
-    (e.g. an old token from before scopes were unified), or refresh fails.
-    """
+    # Only asks for consent again if there's no token, it's missing a scope, or refresh fails.
     creds = None
     if TOKEN_PATH.exists():
-        # Load without forcing scopes so has_scopes() reflects what was granted.
+        # don't pass scopes here, so has_scopes() checks what was actually granted
         creds = Credentials.from_authorized_user_file(str(TOKEN_PATH))
 
     if creds and not creds.has_scopes(SCOPES):
