@@ -1,12 +1,12 @@
-# LAPA: Local Agent Personal Assistant
+# LAPA
 
-LAPA is a personal assistant built on [LangGraph](https://github.com/langchain-ai/langgraph). You give it a plain-language request, it works out what kind of request it is, and it routes it to the right step: email, calendar, or a general answer.
+Local Agent Personal Assistant. A small LangGraph app I'm building to handle my email and calendar from plain-text requests. You type something like "add lunch with Sam tomorrow at 1pm" and it figures out what you mean and does it, after checking with you first.
 
-It is an early, work-in-progress project. See [Status](#status) for what works today.
+Still early. Email and calendar basics work, the rest is in progress.
 
 ## How it works
 
-The graph is in `LAPA/graph/orchestrator.py` and is exported as `chain`.
+Everything lives in `LAPA/graph/orchestrator.py`.
 
 ```mermaid
 flowchart TD
@@ -26,21 +26,19 @@ flowchart TD
     G --> E
 ```
 
-A request first goes to `classify_intent`, which asks the LLM to label it as `email`, `calendar` or `general`. The graph then branches on that label.
+The first step asks the LLM whether the request is about email, calendar, or something else, and the graph branches from there.
 
-For email, `email_details` writes a draft (sender, recipient, subject, plain-text and HTML body). It leaves the addresses empty instead of guessing them. `confirm_email` then pauses the graph and shows you the draft. If you approve it, `send_email` sends it through Gmail. If you say no, or an address is still missing, nothing is sent.
+Email: the LLM writes a draft, then the graph pauses and shows it to you. Nothing gets sent until you say yes. It won't make up email addresses, so if one is missing you'll be asked for it.
 
-For calendar, `calendar_details` asks the LLM whether you want to create an event or look at existing ones, and pulls out the details. It is given the current date and time so that phrases like "tomorrow at 3" resolve correctly. Creating works like email: `confirm_event` shows you the event and waits. If you approve, `create_event` adds it to your primary Google Calendar. If you decline, or the title or start time is still missing, nothing is created. An event with no end time lasts one hour. Listing only reads your calendar, so `list_events` runs straight away without asking.
+Calendar: the LLM decides if you want to add an event or see what's coming up. New events need your yes before they're created, and default to one hour if you don't give an end time. Listing events is read-only, so it just runs.
 
-General questions are answered directly by the LLM.
+Anything else gets a normal LLM answer.
 
-The orchestrator runs on Groq (`openai/gpt-oss-120b`). The design notebook uses Ollama (`qwen3:8b`) for local experiments.
+The graph uses Groq (`openai/gpt-oss-120b`). The notebook has some older experiments on Ollama (`qwen3:8b`).
 
 ## Setup
 
-### 1. Python and dependencies
-
-LAPA uses Python 3.14 and [uv](https://docs.astral.sh/uv/).
+You need Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/advait-kale/LAPA.git
@@ -48,81 +46,56 @@ cd LAPA
 uv sync
 ```
 
-Without uv, create a virtual environment and install the packages listed in `pyproject.toml` with pip.
-
-### 2. Groq API key
-
-Create a `.env` file in the project root:
+Add a `.env` file in the project root with your Groq key:
 
 ```
 GROQ_API_KEY=your_groq_key_here
 ```
 
-The orchestrator reads this file on import and stops with a clear error if the key is missing.
+For Google access:
 
-### 3. Google OAuth (Gmail and Calendar)
+1. In Google Cloud Console, turn on the Gmail API and the Google Calendar API.
+2. Set up the OAuth consent screen and add your own Google account as a test user. Without this, Google blocks the sign-in.
+3. Create an OAuth client of type Desktop app, download it, and save it as `credentials.json` in the project root.
 
-1. In Google Cloud Console, enable the Gmail API and the Google Calendar API, and create an OAuth client of type **Desktop app**.
-2. Download the client file and save it as `credentials.json` in the project root.
-3. The first time a Gmail or Calendar action runs, a browser window opens for sign-in. The resulting token is saved as `token.json` in the project root and reused after that.
+The first Gmail or Calendar action opens a browser to sign in. After that the token is saved to `token.json` and reused. Gmail and Calendar share the same token through `skills/google_auth.py`, and if an old token is missing a permission it just asks you to sign in again.
 
-Gmail and Calendar share one sign-in through `skills/google_auth.py`. If your `token.json` was created before Calendar was added, you will be asked to sign in once more so the token can include calendar access.
+Don't commit `.env`, `credentials.json` or `token.json`. They're already in `.gitignore`.
 
-`credentials.json`, `token.json` and `.env` are in `.gitignore`. Do not commit them.
-
-### 4. Ollama (optional, notebook only)
-
-Install [Ollama](https://ollama.com) and pull the model:
-
-```bash
-ollama pull qwen3:8b
-```
-
-## Running
-
-Run the interactive runner from the project root:
+## Running it
 
 ```bash
 uv run python -m LAPA.graph.orchestrator
 ```
 
-It asks what you want, shows any email draft or new event, and waits for your yes before sending or creating anything. Set `GMAIL_SENDER` in your environment to fill in the sender address for emails.
+It asks "What can I do for you?", handles one request, and exits. Before sending an email or creating an event it shows you what it's about to do and waits for `y`.
 
-Try requests like "Add lunch with Sam tomorrow at 1pm" or "What's on my calendar this week?". The final result always holds `response`. A created event also has `event_id` and `event_link`, and a listing has `events`.
+If you don't want to type your sender address every time, set `GMAIL_SENDER` in your shell first (PowerShell: `$env:GMAIL_SENDER="you@gmail.com"`).
 
-Other entry points:
+To check that Google sign-in works on its own, run `uv run python Gmail.py`. It just lists your Gmail labels.
 
-- `Gmail.py` signs in through the shared helper and lists your Gmail labels, which is a quick way to check that OAuth works.
-- `Baseline arch adn frameworls design.ipynb` holds the LangGraph learning experiments on Ollama.
+## Try it
 
-## Project layout
+A few prompts to check each path:
 
-- `LAPA/graph/orchestrator.py`: the main graph (intent routing, email and calendar flows, each with a confirm step).
-- `LAPA/graph/orchestrator_test.py`: an earlier scratch version of the graph.
-- `skills/gmail.py`: the `Mail` class that sends email through Gmail.
-- `skills/calendar.py`: the `Calendar` class that creates and lists Google Calendar events.
-- `skills/google_auth.py`: shared Google sign-in used by Gmail and Calendar.
-- `Gmail.py`: quick OAuth check that lists your Gmail labels.
-- `main.py`: stub entry point.
-- `Baseline arch adn frameworls design.ipynb`: LangGraph experiments on Ollama.
-- `.env`, `credentials.json`, `token.json`: local secrets, git-ignored.
+- "What's on my calendar this week?" should list your upcoming events.
+- "Add lunch with Sam tomorrow at 1pm" should show the event, then create it when you say `y`. Check Google Calendar to confirm.
+- "Send an email to me@example.com saying the build passed" should show the draft, then send it on `y`. Use your own address so you can see it arrive.
+- "What's the capital of Japan?" should just answer.
 
-## Status
+Say `n` at any confirm prompt and nothing should be sent or created.
 
-| Area | State |
-| --- | --- |
-| Intent routing | Working |
-| Email drafting | Working: produces a structured draft |
-| Email sending | Working: sends through Gmail after you approve the draft |
-| Shared Google sign-in | Working: Gmail and Calendar use one token |
-| Calendar: create events | Working: asks for approval before creating |
-| Calendar: list events | Working: read-only, no approval needed |
-| Calendar: update and cancel | Not started |
-| General answers | Working |
-| CLI / `main.py` | Stub only |
+## Files
 
-## Roadmap
+- `LAPA/graph/orchestrator.py` is the main graph and the terminal runner.
+- `LAPA/graph/orchestrator_test.py` is an older scratch version.
+- `skills/gmail.py` sends mail. `skills/calendar.py` creates and lists events. `skills/google_auth.py` handles sign-in for both.
+- `Gmail.py` is the quick sign-in check.
+- `main.py` is a stub for now.
+- `Baseline arch adn frameworls design.ipynb` has the early LangGraph experiments.
 
-- Calendar: update and cancel existing events.
-- A proper entry point in `main.py`.
-- Local-only mode on Ollama for the whole graph.
+## What works
+
+Working: intent routing, email drafts and sending, calendar create and list, general answers, shared Google sign-in.
+
+Not done yet: updating or cancelling calendar events, a real entry point in `main.py`, and running the whole thing locally on Ollama.
