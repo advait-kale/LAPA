@@ -159,4 +159,4 @@ chain = chain.compile()
 # plt.figure(figsize=(20, 20))    
 # display.imshow(Image(chain.get_graph().draw_mermaid_png()))
 
-chain.invoke({"query" : "Write a mail to arvind@gmail.com to remind him about tommorow's meeting from me my mail is advaitkale9@gmail.com"})j
+chain.invoke({"query" : "Write a mail to arvind@gmail.com to remind him about tommorow's meeting from me my mail is advaitkale9@gmail.com"})

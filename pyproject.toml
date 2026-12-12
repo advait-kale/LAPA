@@ -18,4 +18,10 @@ dependencies = [
     "pydantic>=2.14.0",
     "rich>=15.0.0",
     "simplegmail>=5.0.0",
+    "typing-extensions>=4.16.0",
+]
+
+[dependency-groups]
+dev = [
+    "ipython>=9.19.1",
 ]
