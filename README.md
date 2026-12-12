@@ -1,8 +1,56 @@
 # LAPA
 
-Local Agent Personal Assistant. A small LangGraph app I'm building to handle my email and calendar from plain-text requests. You type something like "add lunch with Sam tomorrow at 1pm" and it figures out what you mean and does it, after checking with you first.
+Local Agent Personal Assistant: a terminal chat that reads my Gmail and runs my Google Calendar from plain-English requests, and always asks before it changes anything.
 
-It runs as a chat in the terminal and remembers the conversation, so you can say "move that meeting to 4pm" right after creating it, even after restarting.
+I built it because I kept switching between my inbox and calendar to do small things, like finding the date in an email and then adding it as an event. I wanted to type "any dates in that mail? put it on my calendar" and have it done. It was also my way of learning LangGraph properly: state, routing, human-in-the-loop steps and memory, on a project I actually use.
+
+**Stack:** Python 3.14, LangGraph, Groq (`openai/gpt-oss-120b`), Gmail API, Google Calendar API, SQLite checkpointer, uv, pytest.
+
+## What it does
+
+```
+LAPA is ready. Type quit to leave, new to start a fresh conversation.
+
+You: add lunch with Sam tomorrow at 1pm
+
+--- New event ---
+Title:     Lunch with Sam
+Start:     2026-12-14T13:00:00
+End:       (one hour after start)
+-----------------
+Create this event? [y/N] y
+Event created: Lunch with Sam.
+
+You: move that to 2pm
+
+--- Update event ---
+Event: Lunch with Sam, Mon 14 Dec 13:00
+  start: Mon 14 Dec 14:00
+-----------------
+Update this event? [y/N] y
+Event updated: Lunch with Sam, Mon 14 Dec 14:00.
+
+You: what's my last mail?
+It's from the internship portal, confirming your application. The online test is on 18 Dec, and you need to finish the profile form before then.
+
+You: any links in it?
+Yes, one link to the profile form.
+```
+
+It can:
+
+- Draft an email from a sentence, show it to you, and send it only when you say `y`.
+- Summarize your inbox, search all your mail by topic or sender, and answer questions about one email, like dates, deadlines or what you need to do.
+- Create, list, move and cancel calendar events.
+- Answer general questions, using the conversation so far as context.
+
+## Highlights
+
+- **Human in the loop.** Every action that sends or changes something stops at a LangGraph `interrupt()`. The terminal shows exactly what will happen, and the graph only continues once you answer. Saying no, or leaving a field blank, cancels cleanly.
+- **Memory that survives restarts.** The graph state is saved with a SQLite checkpointer, so follow-ups like "move that meeting" or "summarize this" work across turns and after closing the app.
+- **Structured output with a fallback.** Intent and field extraction use Pydantic schemas. If the first call fails to parse, it retries with Groq's JSON schema mode, and if that fails too it tells you to rephrase instead of crashing.
+- **Real email parsing.** It walks nested multipart messages, including forwarded ones, prefers plain text, falls back to stripping HTML, and splits a fixed text budget across emails so the prompt stays small.
+- **Tested offline.** 60 pytest tests run against a fake LLM, fake Gmail and fake Calendar. They cover every path in the graph, the confirm steps, memory across restarts, the chat loop and the Google wrappers, in about a second.
 
 ## Setup
 
@@ -14,24 +62,18 @@ cd LAPA
 uv sync
 ```
 
-Add a `.env` file in the project root with your Groq key:
+Create a `.env` file in the project root:
 
 ```
 GROQ_API_KEY=your_groq_key_here
 GMAIL_SENDER=you@gmail.com
 ```
 
-`GMAIL_SENDER` is optional. It's the From address for emails, and without it you'll be asked every time.
+`GMAIL_SENDER` is optional. Without it, you'll be asked for the From address each time.
 
-For Google access:
+For Google access, turn on the Gmail API and Google Calendar API in Google Cloud Console, add your account as a test user on the OAuth consent screen, then create a Desktop app OAuth client and save it as `credentials.json` in the project root. The first Gmail or Calendar request opens a browser to sign in, and the token is saved to `token.json` after that.
 
-1. In Google Cloud Console, turn on the Gmail API and the Google Calendar API.
-2. Set up the OAuth consent screen and add your own Google account as a test user. Without this, Google blocks the sign-in.
-3. Create an OAuth client of type Desktop app, download it, and save it as `credentials.json` in the project root.
-
-The first Gmail or Calendar action opens a browser to sign in. After that the token is saved to `token.json` and reused. Gmail and Calendar share the same token through `skills/google_auth.py`, and if an old token is missing a permission it just asks you to sign in again.
-
-Don't commit `.env`, `credentials.json` or `token.json`. They're already in `.gitignore`.
+`.env`, `credentials.json`, `token.json` and the memory file are all gitignored.
 
 ## Running it
 
@@ -39,26 +81,9 @@ Don't commit `.env`, `credentials.json` or `token.json`. They're already in `.gi
 uv run python main.py
 ```
 
-It opens a chat. Type requests one after another, `new` to start a fresh conversation, and `quit` or `exit` to leave. Before sending an email or creating, moving or deleting an event it shows you what it's about to do and waits for `y`. Anything else cancels.
+Type `new` to start a fresh conversation and `quit` to leave. Ctrl+C stops the current request without closing the chat. To wipe the memory, delete `lapa_memory.sqlite`.
 
-`uv run python -m LAPA.graph.orchestrator` starts the same chat.
-
-The conversation picks up where you left off next time. To forget everything, delete `lapa_memory.sqlite`. To keep separate conversations, set `LAPA_THREAD_ID` in `.env` or your shell.
-
-To check that Google sign-in works on its own, run `uv run python Gmail.py`. It just lists your Gmail labels.
-
-## Try it
-
-A few prompts to check each path:
-
-- "What's on my calendar this week?" should list your upcoming events.
-- "Add lunch with Sam tomorrow at 1pm" should show the event, then create it when you say `y`. Check Google Calendar to confirm.
-- Right after that, "move that to 2pm" should find the lunch and ask before moving it. Then "cancel it" should ask before deleting it.
-- "Summarize my unread email from today" should give a line per email.
-- "Send an email to me@example.com saying the build passed" should show the draft, then send it on `y`. Use your own address so you can see it arrive.
-- "What's the capital of Japan?" should just answer, and "how many people live there?" should know you mean Tokyo.
-
-Say `n` at any confirm prompt and nothing should be sent, created, changed or deleted.
+To check Google sign-in on its own, run `uv run python Gmail.py`, which just lists your Gmail labels.
 
 ## Tests
 
@@ -66,21 +91,21 @@ Say `n` at any confirm prompt and nothing should be sent, created, changed or de
 uv run pytest
 ```
 
-The tests in `tests/` swap in a fake LLM and fake Gmail and Calendar, so they run offline in about a second and never touch your account. They cover every path in the graph, the confirm steps, memory across turns and restarts, the chat loop, and the skills themselves.
+Nothing here touches a real account or calls the LLM.
 
-## Files
+## Project layout
 
 - `main.py` starts the chat.
-- `LAPA/graph/orchestrator.py` is the main graph, the memory setup and the terminal chat.
-- `LAPA/graph/orchestrator_test.py` is an older scratch version.
-- `skills/gmail.py` sends mail and reads the inbox. `skills/calendar.py` creates, lists, updates and deletes events. `skills/google_auth.py` handles sign-in for both.
-- `skills/calender.py` and `calander.py` are older versions I'm keeping around.
-- `tests/` has the pytest suite. `tests/conftest.py` has the fakes.
-- `Gmail.py` is the quick sign-in check.
-- `Baseline arch adn frameworls design.ipynb` has the early LangGraph experiments.
+- `LAPA/graph/orchestrator.py` has the graph, the memory setup and the terminal chat.
+- `skills/gmail.py`, `skills/calendar.py` and `skills/google_auth.py` wrap the Google APIs.
+- `tests/` has the test suite, with the fakes in `tests/conftest.py`.
+- `Baseline arch adn frameworls design.ipynb` has my early LangGraph experiments. `LAPA/graph/orchestrator_test.py`, `calander.py` and `skills/calender.py` are older versions I've kept for reference.
 
-## What works
+## Roadmap
 
-Working: intent routing with chat history, email drafts and sending, inbox summaries, calendar create, list, update and delete, the chat loop in `main.py`, memory across turns and restarts, general answers, shared Google sign-in, and the offline tests.
-
-Not done yet: replying to a specific email from the inbox, and running the whole thing locally on Ollama.
+- Search the calendar for a named event, instead of listing everything coming up.
+- Look back at past events, not just future ones.
+- Warn before creating an event in the past.
+- Print replies as plain text, so Markdown like `**` doesn't show up raw in the terminal.
+- Reply to a specific email from the inbox.
+- Run fully local on Ollama.
