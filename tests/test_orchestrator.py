@@ -40,7 +40,8 @@ def test_follow_up_sees_earlier_turns(llm, graph):
     llm.answer(intent("general"), intent("general")).reply("Tokyo.", "About 14 million.")
     start(graph, "t", "What's the capital of Japan?")
     start(graph, "t", "How many people live there?")
-    sent = llm.calls[-1][1]
+    system, *sent = llm.calls[-1][1]
+    assert "plain text" in system.content
     assert [m.content for m in sent] == [
         "What's the capital of Japan?", "Tokyo.", "How many people live there?",
     ]
@@ -84,10 +85,17 @@ def test_missing_recipient_can_be_filled_at_confirm(llm, graph, mail):
     assert mail.sent[0]["to"] == "sam@x.com"
 
 
-def test_missing_sender_blocks_send(llm, graph, mail):
+def test_missing_sender_sends_from_gmail_account(llm, graph, mail):
     llm.answer(intent("email"), draft(sender=""))
     result = resume_all(graph, "t", start(graph, "t", "email sam"), True)
-    assert result["response"] == "Email not sent: missing sender."
+    assert result["response"] == "Email sent."
+    assert mail.sent[0]["sender"] == ""
+
+
+def test_missing_recipient_blocks_send(llm, graph, mail):
+    llm.answer(intent("email"), draft(to=""))
+    result = resume_all(graph, "t", start(graph, "t", "email sam", "me@x.com"), {"approved": True})
+    assert result["response"] == "Email not sent: missing to."
     assert mail.calls == []
 
 
@@ -284,7 +292,7 @@ def test_list_events(llm, graph, monkeypatch):
     llm.answer(intent("calendar"), o.CalendarDetails(action="list"))
     result = start(graph, "t", "what's on this week?")
     assert "__interrupt__" not in result
-    assert result["response"] == "- 2026-12-16  Dentist"
+    assert result["response"] == "- Wed 16 Dec, all day  Dentist"
     assert result["known_events"][0]["summary"] == "Dentist"
 
 
@@ -448,5 +456,16 @@ def test_chat_shows_other_errors(llm, graph, capsys, monkeypatch):
 def test_chat_new_starts_fresh_thread(llm, graph, capsys):
     llm.answer(intent("general"), intent("general")).reply("A", "B")
     o.chat(read=scripted("one", "new", "two"), graph=graph, thread_id="t", sender="")
-    assert [m.content for m in llm.calls[-1][1]] == ["two"]
+    assert [m.content for m in llm.calls[-1][1][1:]] == ["two"]
     assert "Started a fresh conversation." in capsys.readouterr().out
+
+
+def test_all_day_events_show_a_readable_date():
+    assert o.format_time("2026-12-09") == "Wed 09 Dec, all day"
+    assert o.format_time("") == ""
+
+
+def test_markdown_bold_is_dropped_in_terminal(llm, graph, capsys):
+    llm.answer(intent("general")).reply("**From:** Sam")
+    o.run("who wrote?", graph=graph, thread_id="t")
+    assert capsys.readouterr().out.strip() == "From: Sam"

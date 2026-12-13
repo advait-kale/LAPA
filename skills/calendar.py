@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
+from LAPA import config
 from skills.google_auth import get_credentials
 
 
@@ -15,12 +16,12 @@ def as_local_time(value: datetime | str) -> datetime:
 
 
 class Calendar:
-    def __init__(self, credentials: Credentials | None = None, service=None, calendar_id: str = "primary"):
+    def __init__(self, credentials: Credentials | None = None, service=None, calendar_id: str = ""):
         # service can be a fake for tests
         self.service = service or build(
             "calendar", "v3", credentials=credentials or get_credentials(), cache_discovery=False
         )
-        self.calendar_id = calendar_id
+        self.calendar_id = calendar_id or config.CALENDAR_ID
 
     def create_event(
         self,

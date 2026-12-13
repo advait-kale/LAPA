@@ -1,14 +1,7 @@
-# uv run python main.py
+# uv run python main.py, or just: uv run lapa
 import sys
 
-from LAPA.graph.orchestrator import chat
-
-
-def main():
-    # Windows console isn't always UTF-8
-    sys.stdout.reconfigure(errors="replace")
-    chat()
-
+from LAPA.cli import main
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

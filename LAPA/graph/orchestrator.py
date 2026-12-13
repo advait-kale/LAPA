@@ -1,6 +1,5 @@
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, TypedDict
-import os
 import sqlite3
 import sys
 import uuid
@@ -12,36 +11,16 @@ from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 
-if "__file__" in globals():
-    project_root = Path(__file__).resolve().parents[2]
-else:
-    # no __file__ in Jupyter, so walk up from cwd until we find .env
-    project_root = Path.cwd().resolve()
-    for candidate in (project_root, *project_root.parents):
-        if (candidate / ".env").is_file():
-            project_root = candidate
-            break
-
-# so `skills` imports work from anywhere
+# so `LAPA` and `skills` import when this file is run directly
+project_root = Path(__file__).resolve().parents[2] if "__file__" in globals() else Path.cwd()
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
+from LAPA import config  # noqa: E402
 from skills.calendar import Calendar  # noqa: E402
 from skills.gmail import Mail  # noqa: E402
 
-# shell env wins over .env
-ENV_KEYS = {"GROQ_API_KEY", "GMAIL_SENDER", "LAPA_THREAD_ID"}
-env_path = project_root / ".env"
-if env_path.exists():
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        key = key.strip().upper()
-        if separator and key in ENV_KEYS:
-            os.environ.setdefault(key, value.strip().strip("\"'"))
-
-# chat history, gitignored
-MEMORY_PATH = project_root / "lapa_memory.sqlite"
-DEFAULT_THREAD_ID = "lapa"
+MEMORY_PATH = config.MEMORY_PATH
 HISTORY_LIMIT = 10
 REPLY_LIMIT = 600
 INBOX_BUDGET = 12000
@@ -53,19 +32,22 @@ _llm = None
 def get_llm():
     global _llm
     if _llm is None:
-        from langchain_groq import ChatGroq
-
-        groq_api_key = os.getenv("GROQ_API_KEY")
-        if not groq_api_key:
-            raise RuntimeError(
-                "Groq API key not found. Add GROQ_API_KEY=<your key> to the project-root .env file."
-            )
-        _llm = ChatGroq(
-            model="openai/gpt-oss-120b",
-            api_key=groq_api_key,
-            temperature=0.7,
-        )
+        _llm = make_llm()
     return _llm
+
+
+def make_llm():
+    if config.PROVIDER == "ollama":
+        from langchain_ollama import ChatOllama
+
+        return ChatOllama(model=config.MODEL, base_url=config.OLLAMA_BASE_URL, temperature=config.TEMPERATURE)
+    if config.PROVIDER != "groq":
+        raise RuntimeError(f"Unknown LAPA_PROVIDER {config.PROVIDER!r}. Use groq or ollama.")
+    if not config.GROQ_API_KEY:
+        raise RuntimeError(f"No Groq API key. Add GROQ_API_KEY=... to {config.HOME / '.env'}")
+    from langchain_groq import ChatGroq
+
+    return ChatGroq(model=config.MODEL, api_key=config.GROQ_API_KEY, temperature=config.TEMPERATURE)
 
 
 Intent = Literal["email", "inbox", "calendar", "general"]
@@ -265,13 +247,9 @@ def confirm_email(state: AssistantState) -> AssistantState:
         return {**edits, "approved": False, "response": "Email not sent: cancelled."}
 
     final = {**draft, **edits}
-    missing = [k for k in ("sender", "to") if not final[k].strip()]
-    if missing:
-        return {
-            **edits,
-            "approved": False,
-            "response": f"Email not sent: missing {', '.join(missing)}.",
-        }
+    # no sender is fine, Gmail sends from the signed-in account
+    if not final["to"].strip():
+        return {**edits, "approved": False, "response": "Email not sent: missing to."}
     return {**edits, "approved": True}
 
 
@@ -584,7 +562,16 @@ def format_time(value: str) -> str:
     if "T" in value:
         # show in local time whatever offset Google sent
         return datetime.fromisoformat(value).astimezone().strftime("%a %d %b %H:%M")
-    return value
+    try:
+        # all-day events only have a date
+        return datetime.fromisoformat(value).strftime("%a %d %b") + ", all day"
+    except ValueError:
+        return value
+
+
+def plain(text: str) -> str:
+    # the model likes markdown, which shows up as ** in a terminal
+    return text.replace("**", "").replace("__", "")
 
 
 def event_line(event: dict) -> str:
@@ -746,7 +733,11 @@ def delete_event(state: AssistantState) -> AssistantState:
 
 
 def general_response(state: AssistantState) -> AssistantState:
-    result = get_llm().invoke(conversation(state))
+    system_message = f"""
+        You are LAPA, a personal assistant in a terminal. {now_line()}
+        Reply in plain text: no markdown, tables or LaTeX.
+    """
+    result = get_llm().invoke([SystemMessage(content=system_message), *conversation(state)])
     return {"response": str(result.content)}
 
 
@@ -843,6 +834,7 @@ def build_graph(checkpointer=None):
 def open_memory(path: Path | str = MEMORY_PATH):
     from langgraph.checkpoint.sqlite import SqliteSaver
 
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     return SqliteSaver(sqlite3.connect(str(path), check_same_thread=False))
 
 
@@ -855,15 +847,14 @@ chain = build_graph()
 
 def ask_email(draft: dict, read=input) -> dict:
     print("\n--- Draft email ---")
-    print(f"From:    {draft['sender'] or '(missing)'}")
+    print(f"From:    {draft['sender'] or '(your Gmail account)'}")
     print(f"To:      {draft['to'] or '(missing)'}")
     print(f"Subject: {draft['subject']}")
     print(f"\n{draft['msg_plain']}\n-------------------")
 
     answer = {}
-    for field in ("sender", "to"):
-        if not draft[field]:
-            answer[field] = read(f"{field.capitalize()} address: ").strip()
+    if not draft["to"]:
+        answer["to"] = read("To address: ").strip()
     answer["approved"] = read("Send this email? [y/N] ").strip().lower() in {"y", "yes"}
     return answer
 
@@ -926,11 +917,36 @@ def run(
         request = result["__interrupt__"][0].value
         result = graph.invoke(Command(resume=ask_user(request, read)), config)
 
-    print(result.get("response", ""))
+    print(plain(result.get("response", "")))
     return result
 
 
-QUIT_WORDS = {"quit", "exit", "q", "bye"}
+QUIT_WORDS = {"quit", "exit", "q", "bye", "/quit", "/exit"}
+NEW_WORDS = {"new", "reset", "/new"}
+
+HELP = """Ask in plain English. For example:
+  check my unread mail
+  any dates in the litcoder email?
+  email sam@example.com that the build passed
+  what's on my calendar this week?
+  add lunch with Sam tomorrow at 1pm, then: move that to 2pm
+
+LAPA always shows you an email or event change and waits for y before doing it.
+
+Commands:
+  /help    show this
+  /health  check the model, Gmail, Calendar and memory
+  /new     start a fresh conversation
+  /quit    leave"""
+
+
+def show_health() -> bool:
+    from LAPA.health import run_checks
+
+    results = run_checks()
+    for name, ok, detail in results:
+        print(f"  {'ok  ' if ok else 'FAIL'}  {name:<9} {detail}")
+    return all(ok for _, ok, _ in results)
 
 
 def chat(
@@ -941,11 +957,11 @@ def chat(
 ) -> None:
     if graph is None:
         graph = build_graph(open_memory())
-    thread_id = thread_id or os.getenv("LAPA_THREAD_ID", DEFAULT_THREAD_ID)
+    thread_id = thread_id or config.THREAD_ID
     if sender is None:
-        sender = os.getenv("GMAIL_SENDER", "")
+        sender = config.GMAIL_SENDER
 
-    print("LAPA is ready. Type quit to leave, new to start a fresh conversation.")
+    print("LAPA is ready. Type /help to see what it can do, /quit to leave.")
     while True:
         try:
             query = read("\nYou: ").strip()
@@ -956,9 +972,18 @@ def chat(
             continue
         if query.lower() in QUIT_WORDS:
             break
-        if query.lower() in {"new", "reset"}:
-            thread_id = f"{DEFAULT_THREAD_ID}-{uuid.uuid4().hex[:8]}"
+        if query.lower() == "/help":
+            print(HELP)
+            continue
+        if query.lower() == "/health":
+            show_health()
+            continue
+        if query.lower() in NEW_WORDS:
+            thread_id = f"{config.THREAD_ID}-{uuid.uuid4().hex[:8]}"
             print("Started a fresh conversation.")
+            continue
+        if query.startswith("/"):
+            print(f"Unknown command {query}. Type /help to see the commands.")
             continue
         try:
             run(query, sender=sender, graph=graph, thread_id=thread_id, read=read)
@@ -973,6 +998,6 @@ def chat(
 
 
 if __name__ == "__main__":
-    # Windows console isn't always UTF-8
-    sys.stdout.reconfigure(errors="replace")
-    chat()
+    from LAPA.cli import main
+
+    main()

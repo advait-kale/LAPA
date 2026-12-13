@@ -152,6 +152,18 @@ def test_send_mail_returns_message():
     assert mail.send_mail("me@x.com", "you@x.com", "Hi", "Body").id == "abc"
 
 
+def test_send_mail_without_sender_uses_gmail_account():
+    sent = []
+    profile = SimpleNamespace(execute=lambda: {"emailAddress": "me@x.com"})
+    users = SimpleNamespace(getProfile=lambda userId: profile)
+    gmail = SimpleNamespace(
+        service=SimpleNamespace(users=lambda: users),
+        send_message=lambda **kw: sent.append(kw) or SimpleNamespace(id="abc"),
+    )
+    Mail(gmail=gmail).send_mail("", "you@x.com", "Hi", "Body")
+    assert sent[0]["sender"] == "me@x.com"
+
+
 def test_send_mail_raises_without_id():
     mail, _ = make_mail(sent=None)
     with pytest.raises(RuntimeError):

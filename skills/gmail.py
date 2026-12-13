@@ -91,9 +91,12 @@ class Mail:
         # gmail can be a fake for tests
         self.gmail = gmail or Gmail(credentials=credentials or get_credentials())
 
+    def my_address(self) -> str:
+        return self.gmail.service.users().getProfile(userId="me").execute()["emailAddress"]
+
     def send_mail(self, sender: str, to: str, subject: str, body: str, html: str | None = None):
         message = self.gmail.send_message(
-            sender=sender,
+            sender=sender or self.my_address(),
             to=to,
             subject=subject,
             msg_plain=body,
